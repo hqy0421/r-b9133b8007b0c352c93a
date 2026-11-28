@@ -48,10 +48,12 @@ class NonIterativeStudy:
         stopper: Optional[NonIterativeStopper] = None,
         stop_check_interval: Any = None,
         logger: Any = None,
+        judge: Optional[TrialJudge] = None,
     ) -> StudyResult:
         _dist = self._get_distributed(distributed)
         entrypoint: Any = None
-        judge = _make_judge(monitor, stopper)
+        if judge is None:
+            judge = _make_judge(monitor, stopper)
         if judge is not None:
             cb = TrialCallback(judge)
             entrypoint = cb.entrypoint
@@ -129,12 +131,16 @@ class NonIterativeStudy:
         for row in df:
             for n, trial in enumerate(_get_trials_from_row(row, with_dfs=False)):
                 if j is not None:
+                    if not j.can_accept(trial):
+                        # The judge (for example a budget judge) refuses to
+                        # admit this trial: skip it without spending work.
+                        continue
                     if stop_check_interval is None:
-                        # monitor only
+                        # monitor only: admission was checked above
                         report = self._local_process_trial(row, n, logger)
                         j.judge(report)
                         yield report.fill_dict(dict(row))
-                    elif j.can_accept(trial):
+                    else:
                         try:
                             report = run_monitored_process(
                                 self._local_process_trial,
@@ -144,6 +150,9 @@ class NonIterativeStudy:
                                 stop_check_interval,
                             )
                         except TuneInterrupted:
+                            # The trial was stopped before finishing: give
+                            # back any un-executed budget commitments.
+                            j.on_trial_failure(trial)
                             continue
                         j.judge(report)
                         yield report.fill_dict(dict(row))

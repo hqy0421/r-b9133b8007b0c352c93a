@@ -1,5 +1,6 @@
 # flake8: noqa
 
+from tune.concepts.flow.budget_judge import BudgetedJudge
 from tune.concepts.flow.judge import (
     Monitor,
     NoOpTrailJudge,

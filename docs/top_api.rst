@@ -98,6 +98,47 @@ RandInt
    :noindex:
 
 
+Training Budget
+---------------
+
+A global training budget can be enforced on top of any judge. While the
+underlying judge still decides promotion and elimination from the metric,
+the budget manager makes sure that ``spent + committed`` never exceeds the
+configured total budget. A training unit is reserved before it runs, settled
+at its *actual* cost afterwards (the unused part of the reservation is
+released), and only un-executed reservations are given back when a trial
+fails — cost already consumed is not refunded. Decisions carry a
+:class:`~tune.concepts.budget.StopCategory` so a budget-driven stop is
+distinguishable from a normal performance-based elimination.
+
+BudgetManager
+~~~~~~~~~~~~~
+
+.. autoclass:: tune.concepts.budget.BudgetManager
+   :members:
+   :undoc-members:
+   :show-inheritance:
+   :noindex:
+
+BudgetedJudge
+~~~~~~~~~~~~~
+
+.. autoclass:: tune.concepts.flow.budget_judge.BudgetedJudge
+   :members:
+   :undoc-members:
+   :show-inheritance:
+   :noindex:
+
+StopCategory
+~~~~~~~~~~~~
+
+.. autoclass:: tune.concepts.budget.StopCategory
+   :members:
+   :undoc-members:
+   :show-inheritance:
+   :noindex:
+
+
 General Non-Iterative Problems
 ------------------------------
 

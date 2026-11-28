@@ -1,5 +1,6 @@
 from typing import Any, Callable, Dict, Optional
 
+from tune.concepts.budget import StopCategory
 from tune.concepts.flow.report import TrialReport
 from tune.concepts.flow.trial import Trial
 
@@ -12,12 +13,16 @@ class TrialDecision:
         should_checkpoint: bool,
         reason: str = "",
         metadata: Optional[Dict[str, Any]] = None,
+        budget_exhausted: bool = False,
+        stop_category: Optional[StopCategory] = None,
     ):
         self._report = report
         self._budget = budget
         self._should_checkpoint = should_checkpoint
         self._reason = reason
         self._metadata = metadata or {}
+        self._budget_exhausted = budget_exhausted
+        self._stop_category_override = stop_category
 
     def __repr__(self) -> str:
         return repr(
@@ -27,6 +32,7 @@ class TrialDecision:
                 should_checkpoint=self._should_checkpoint,
                 reason=self._reason,
                 metadata=self._metadata,
+                budget_exhausted=self._budget_exhausted,
             )
         )
 
@@ -68,6 +74,25 @@ class TrialDecision:
     def metadata(self) -> Dict[str, Any]:
         return self._metadata
 
+    @property
+    def budget_exhausted(self) -> bool:
+        """Whether the trial is stopped because the global training budget
+        can not cover the next unit (as opposed to being eliminated by the
+        judge for not being good enough).
+        """
+        return self._budget_exhausted
+
+    @property
+    def stop_category(self) -> StopCategory:
+        """Machine readable reason of the stop, see :class:`StopCategory`"""
+        if self._stop_category_override is not None:
+            return self._stop_category_override
+        if not self.should_stop:
+            return StopCategory.COMPLETED
+        if self._budget_exhausted:
+            return StopCategory.BUDGET_EXHAUSTED
+        return StopCategory.ELIMINATED
+
 
 class TrialJudge:
     def __init__(self, monitor: Optional["Monitor"] = None):
@@ -90,6 +115,15 @@ class TrialJudge:
     def judge(self, report: TrialReport) -> TrialDecision:  # pragma: no cover
         raise NotImplementedError
 
+    def on_trial_failure(self, trial: Trial) -> None:
+        """Notify the judge that a trial ended with an exception.
+
+        The default implementation does nothing. Budget aware judges override
+        it to release the trial's un-executed commitments while keeping the
+        cost already consumed.
+        """
+        return None
+
 
 class RemoteTrialJudge(TrialJudge):
     def __init__(self, entrypoint: Callable[[str, Dict[str, Any]], Any]):
@@ -110,6 +144,9 @@ class RemoteTrialJudge(TrialJudge):
 
     def get_budget(self, trial: Trial, rung: int) -> float:
         return self._entrypoint("get_budget", dict(trial=trial, rung=rung))
+
+    def on_trial_failure(self, trial: Trial) -> None:
+        self._entrypoint("on_trial_failure", dict(trial=trial))
 
 
 class NoOpTrailJudge(TrialJudge):
@@ -135,6 +172,8 @@ class TrialCallback:
             return self._judge.judge(kwargs["report"])
         if name == "get_budget":
             return self._judge.get_budget(kwargs["trial"], kwargs["rung"])
+        if name == "on_trial_failure":
+            return self._judge.on_trial_failure(kwargs["trial"])
         raise NotImplementedError  # pragma: no cover
 
 

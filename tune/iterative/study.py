@@ -36,6 +36,12 @@ class IterativeStudy:
         for row in df:
             for trial in _get_trials_from_row(row):
                 rjudge = RemoteTrialJudge(entrypoint)
-                self._objective.copy().run(trial, rjudge, ck_fs)
+                try:
+                    self._objective.copy().run(trial, rjudge, ck_fs)
+                except Exception:
+                    # Release the trial's un-executed budget commitments.
+                    # Cost already consumed is kept (no full refund).
+                    rjudge.on_trial_failure(trial)
+                    raise
                 if rjudge.report is not None:
                     yield rjudge.report.fill_dict(dict(row))

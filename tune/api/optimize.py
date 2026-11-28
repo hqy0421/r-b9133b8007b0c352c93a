@@ -12,8 +12,10 @@ from tune.api.factory import (
     parse_noniterative_objective,
     parse_noniterative_stopper,
 )
+from tune.concepts.budget import BudgetManager
 from tune.concepts.dataset import StudyResult, TuneDataset
-from tune.concepts.flow import TrialReport
+from tune.concepts.flow import BudgetedJudge, TrialReport
+from tune.concepts.flow.judge import NoOpTrailJudge
 from tune.iterative.asha import ASHAJudge, RungHeap
 from tune.iterative.sha import _NonIterativeObjectiveWrapper
 from tune.iterative.study import IterativeStudy
@@ -29,19 +31,71 @@ def optimize_noniterative(
     monitor: Any = None,
     stopper: Any = None,
     stop_check_interval: Any = None,
+    budget: Optional[float] = None,
+    budget_manager: Optional[BudgetManager] = None,
+    estimated_unit_cost: Optional[Callable] = None,
 ) -> StudyResult:
     _objective = parse_noniterative_objective(objective)
     _optimizer = parse_noniterative_local_optimizer(optimizer)
     _stopper = parse_noniterative_stopper(stopper)
     _monitor = parse_monitor(monitor)
+    judge = _wrap_budget(
+        _make_noniterative_judge(_monitor, _stopper),
+        budget=budget,
+        budget_manager=budget_manager,
+        estimated_unit_cost=estimated_unit_cost,
+        monitor=_monitor,
+    )
     study = NonIterativeStudy(_objective, _optimizer)
     return study.optimize(
         dataset,
         distributed=distributed,
-        monitor=_monitor,
+        # When the budget wrapper owns the monitor, the study must not also
+        # fire it. The stopper is still forwarded so its check interval keeps
+        # working; the wrapper delegates admission to it as the inner judge.
+        monitor=_monitor if judge is None else None,
         stopper=_stopper,
         stop_check_interval=stop_check_interval,
         logger=logger,
+        judge=judge,
+    )
+
+
+def _make_noniterative_judge(monitor, stopper):
+    if monitor is None and stopper is None:
+        return None
+    if stopper is None and monitor is not None:
+        return NoOpTrailJudge(monitor)
+    if stopper is not None and monitor is None:
+        return stopper
+    if stopper is not None and monitor is not None:
+        stopper.reset_monitor(monitor)
+        return stopper
+    raise NotImplementedError  # pragma: no cover
+
+
+def _wrap_budget(
+    judge: Any,
+    budget: Optional[float],
+    budget_manager: Optional[BudgetManager],
+    estimated_unit_cost: Optional[Callable],
+    monitor: Any,
+) -> Optional[BudgetedJudge]:
+    if budget is None and budget_manager is None:
+        return None
+    if budget_manager is None:
+        budget_manager = BudgetManager(float(budget))
+    if judge is None:
+        # The wrapper owns the monitor, so the inner judge does not need one.
+        judge = NoOpTrailJudge(None)
+    else:
+        # Avoid double monitor callbacks: only the wrapper invokes the monitor.
+        judge.reset_monitor(None)
+    return BudgetedJudge(
+        judge,
+        budget_manager=budget_manager,
+        estimated_unit_cost=estimated_unit_cost,
+        monitor=monitor,
     )
 
 
@@ -107,6 +161,9 @@ def optimize_by_continuous_asha(
         Callable[[TrialReport, List[TrialReport], List[RungHeap]], bool]
     ] = None,
     monitor: Any = None,
+    budget: Optional[float] = None,
+    budget_manager: Optional[BudgetManager] = None,
+    estimated_unit_cost: Optional[Callable] = None,
 ) -> StudyResult:
     _objective = parse_iterative_objective(objective)
     _monitor = parse_monitor(monitor)
@@ -118,8 +175,16 @@ def optimize_by_continuous_asha(
         trial_early_stop=trial_early_stop,
         monitor=_monitor,
     )
+    wrapped = _wrap_budget(
+        judge,
+        budget=budget,
+        budget_manager=budget_manager,
+        estimated_unit_cost=estimated_unit_cost,
+        monitor=_monitor,
+    )
+    final_judge = wrapped if wrapped is not None else judge
     path = os.path.join(checkpoint_path, str(uuid4()))
     fs, uri = fsspec.core.url_to_fs(path)
     fs.makedirs(uri, exist_ok=True)
     study = IterativeStudy(_objective, checkpoint_path=path)
-    return study.optimize(dataset, judge=judge)
+    return study.optimize(dataset, judge=final_judge)
